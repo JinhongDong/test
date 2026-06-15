@@ -26,9 +26,9 @@ if __name__ == "__main__":
     file_name = "tree"  
     embed_n_components = 30
     graph_similarity_threshold = 0.5
-    graph_preserve_ratio = 0.4
+    graph_preserve_ratio = 0.5
     graph_max_preserved_edges = 500
-    graph_k_factor = 10  
+    graph_k_factor = 20  
     louvain_n_iter = 10
     louvain_resolution = 0.8
     louvain_use_weight = True
@@ -42,9 +42,9 @@ if __name__ == "__main__":
     # graph_similarity_threshold = 0.3
     # graph_preserve_ratio = 0.4
     # graph_max_preserved_edges = 500
-    # graph_k_factor = 5  
+    # graph_k_factor = 10  
     # louvain_n_iter = 5
-    # louvain_resolution = 2.0
+    # louvain_resolution = 0.5
     # louvain_use_weight = True
     # optimize_min_size = 3
     # optimize_size_ratio = 0.2
