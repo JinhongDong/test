@@ -55,7 +55,7 @@ def load_graph_with_attributes(node_file, edge_file):
 # 1. GCN function
 # ---------------------------------------------------------------------------#
 class GCN(torch.nn.Module):
-    def __init__(self, in_channels, out_channels, hidden_channels=8):
+    def __init__(self, in_channels, out_channels, hidden_channels):
         super(GCN, self).__init__()
         self.conv1 = GCNConv(in_channels, hidden_channels) 
         self.conv2 = GCNConv(hidden_channels, out_channels)
@@ -66,32 +66,44 @@ class GCN(torch.nn.Module):
         x = F.dropout(x, p=0.2, training=self.training)
         x = self.conv2(x, edge_index)
         return x
-    
 
-def five_fold_predict_batch(data, model_class, epochs=100, batch_size=1024, num_neighbors=[10, 10],full_graph_threshold=10000):
+
+
+def five_fold_predict_batch(
+    data,
+    model_class,
+    epochs,
+    hidden_channels,
+    batch_size=1024,
+    num_neighbors=[10, 10]
+):
     device = data.x.device
     num_nodes = data.num_nodes
     kf = KFold(n_splits=5, shuffle=True, random_state=42)
+
     all_preds = torch.full((num_nodes,), -1, dtype=torch.long, device=device)
-    use_full_graph = num_nodes < full_graph_threshold
-    
+
+    use_sampling = num_nodes > 10000
+    print(f"[INFO] Number of nodes: {num_nodes}, use_sampling={use_sampling}")
+
     for fold, (train_idx, test_idx) in enumerate(kf.split(np.arange(num_nodes))):
         print(f"Fold {fold + 1}/5")
+
         train_idx = torch.tensor(train_idx, dtype=torch.long, device=device)
         test_idx = torch.tensor(test_idx, dtype=torch.long, device=device)
 
-        model = model_class(data.num_node_features, data.y.max().item()+1).to(device)
-        optimizer = torch.optim.Adam(model.parameters(), lr=0.01, weight_decay=5e-4)
+        model = model_class(
+            data.num_node_features,
+            data.y.max().item() + 1,
+            hidden_channels=hidden_channels
+        ).to(device)
+
+        optimizer = torch.optim.Adam(
+            model.parameters(), lr=0.01, weight_decay=5e-4
+        )
         criterion = torch.nn.CrossEntropyLoss()
 
-        # NeighborLoader for training
-        if use_full_graph:
-            train_loader = DataLoader(
-                data[train_idx],
-                batch_size=batch_size,
-                shuffle=True
-            )
-        else:
+        if use_sampling:
             train_loader = NeighborLoader(
                 data,
                 input_nodes=train_idx,
@@ -99,36 +111,57 @@ def five_fold_predict_batch(data, model_class, epochs=100, batch_size=1024, num_
                 batch_size=batch_size,
                 shuffle=True
             )
+        else:
+            train_loader = [(data, train_idx)]
 
-        # Training loop
         for epoch in tqdm(range(epochs), desc=f"Epoch (Fold {fold+1})"):
             model.train()
-            for batch in train_loader:
-                batch = batch.to(device)
+
+            if use_sampling:
+                for batch in train_loader:
+                    batch = batch.to(device)
+                    optimizer.zero_grad()
+                    out = model(batch.x, batch.edge_index)
+                    loss = criterion(
+                        out[:batch.batch_size],
+                        batch.y[:batch.batch_size]
+                    )
+                    loss.backward()
+                    optimizer.step()
+            else:
                 optimizer.zero_grad()
-                out = model(batch.x, batch.edge_index)
-                loss = criterion(out[:batch.batch_size], batch.y[:batch.batch_size])
+                out = model(data.x, data.edge_index)
+                loss = criterion(out[train_idx], data.y[train_idx])
                 loss.backward()
                 optimizer.step()
 
-        # NeighborLoader for inference
-        test_loader = NeighborLoader(
-            data,
-            input_nodes=test_idx,
-            num_neighbors=[-1], 
-            batch_size=batch_size,
-            shuffle=False
-        )
         model.eval()
         preds = []
         node_ids = []
-        with torch.no_grad():
-            for batch in test_loader:
-                batch = batch.to(device)
-                out = model(batch.x, batch.edge_index)
-                pred = out[:batch.batch_size].argmax(dim=1)
-                preds.append(pred.cpu())
-                node_ids.append(batch.input_id.cpu())
+
+        if use_sampling:
+            test_loader = NeighborLoader(
+                data,
+                input_nodes=test_idx,
+                num_neighbors=[-1],
+                batch_size=batch_size,
+                shuffle=False
+            )
+
+            with torch.no_grad():
+                for batch in test_loader:
+                    batch = batch.to(device)
+                    out = model(batch.x, batch.edge_index)
+                    pred = out[:batch.batch_size].argmax(dim=1)
+                    preds.append(pred.cpu())
+                    node_ids.append(batch.input_id.cpu())
+
+        else:
+            with torch.no_grad():
+                out = model(data.x, data.edge_index)
+                preds = [out[test_idx].argmax(dim=1).cpu()]
+                node_ids = [test_idx.cpu()]
+
         preds = torch.cat(preds, dim=0)
         node_ids = torch.cat(node_ids, dim=0)
         all_preds[node_ids] = preds.to(device)
@@ -161,8 +194,8 @@ if __name__ == "__main__":
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     
     file_name = 'tree'
-    # file_name = 'LFR_base'
     # file_name = 'lol'
+    # file_name = 'LFR_base'
     # file_name = 'email-Eu-core'
     # file_name = 'facebook'
     # file_name = 'com-youtube_largest_deliso'
@@ -190,7 +223,7 @@ if __name__ == "__main__":
     data.y = data.y.to(device)
     data.edge_index = data.edge_index.to(device)
   
-    gcn_preds = five_fold_predict_batch(copy.deepcopy(data), GCN, batch_size=1024)
+    gcn_preds = five_fold_predict_batch(copy.deepcopy(data), GCN, epochs=100,hidden_channels=64)
 
     true_labels_np = data.y.cpu().numpy()
     gcn_preds_np = gcn_preds.cpu().numpy()
